@@ -79,59 +79,82 @@ runs:
           console.log(`🔍 Processing release: ${release.name} (ID: ${release.id})`);
 
           // 3) Look for PR links in the existing release notes:
-          //    e.g. "https://github.com/org/repo/pull/123"
-          const prLinkRegex = /https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+)/g;
-          const prNumbers = [...new Set([...body.matchAll(prLinkRegex)].map(m => parseInt(m[1])))];
+          //    e.g. "https://github.com/org/repo/pull/123", or release-please's
+          //    "https://github.com/org/repo/issues/123"
+          //    Links to other repos are skipped: their comments are not in this repo.
+          const prLinkRegex = /https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+)/g;
+          const isThisRepo = (owner, repo) =>
+            owner.toLowerCase() === context.repo.owner.toLowerCase() &&
+            repo.toLowerCase() === context.repo.repo.toLowerCase();
+          const prNumbers = [...new Set([...body.matchAll(prLinkRegex)]
+            .filter(m => isThisRepo(m[1], m[2]))
+            .map(m => parseInt(m[3])))];
 
           console.log(`🧾 Found ${prNumbers.length} unique PR(s): ${prNumbers.join(", ")}`);
 
           // 4) For each PR, grab all the comments, look for lines like:
           //    "Task linked: [CU-XXXXX My Task](https://app.clickup.com/t/CU-XXXXX)"
+          //    or the ticket card of enrich-pr-clickup-action v2:
+          //    "### 🎟️ SMART-1234 — My Task" then "- **Ticket**: [SMART-1234](https://app.clickup.com/t/868d03kjk)"
           const prToTasksMap = {};
 
           for (const pr of prNumbers) {
             console.log(`\n➡️ Checking PR #${pr}`);
-            const { data: comments } = await github.rest.issues.listComments({
+            // Paginate: a busy PR can push the ticket card past the first 30 comments
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner: context.repo.owner,
               repo: context.repo.repo,
-              issue_number: pr
+              issue_number: pr,
+              per_page: 100,
             });
 
             console.log(`💬 Found ${comments.length} comment(s) on PR #${pr}`);
 
-            const tasks = [];
+            const tasks = new Map();
+            const addTask = (label, url) => {
+              if (tasks.has(url)) return;
+              tasks.set(url, `  - [${label}](${url})`);
+              console.log(`🔗 Found ClickUp task: ${label} (${url})`);
+            };
             for (const comment of comments) {
-              const lines = comment.body.split("\n");
+              const lines = (comment.body ?? "").split("\n");
+              let cardTitle = null;
               for (const line of lines) {
+                const cardHeading = line.match(/^### 🎟️ \S+ — (.+)$/u);
+                if (cardHeading) cardTitle = cardHeading[1].trim();
+                const cardTicket = line.match(/^- \*\*Ticket\*\*:\s+\[([^\]]+)\]\((https:\/\/app\.clickup\.com\/t\/[^)\s]+)\)/);
+                if (cardTicket) {
+                  addTask(cardTitle ? `${cardTicket[1]} ${cardTitle}` : cardTicket[1], cardTicket[2]);
+                  cardTitle = null;
+                  continue;
+                }
                 // The URL path may be a standard task ID (e.g. /t/868d03kjk) or a
                 // custom ID, which includes a hyphen and a team segment
                 // (e.g. /t/9001234567/SMART-1234). Capture everything up to the
                 // closing paren so both forms are detected.
                 const match = line.match(/^Task linked:\s+\[(.*)\]\((https:\/\/app\.clickup\.com\/t\/[^)\s]+)\)/);
                 if (match) {
-                  const label = match[1];  // e.g. "CU-868d03kjk Lease template editor"
-                  const url = match[2];
-                  tasks.push(`  - [${label}](${url})`);
-                  console.log(`🔗 Found ClickUp task: ${label} (${url})`);
+                  addTask(match[1], match[2]);  // e.g. "CU-868d03kjk Lease template editor"
                 }
               }
             }
 
-            if (tasks.length > 0) {
-              prToTasksMap[pr] = tasks.join("\n");
-              console.log(`✅ Associating ${tasks.length} task(s) with PR #${pr}`);
+            if (tasks.size > 0) {
+              prToTasksMap[pr] = [...tasks.values()].join("\n");
+              console.log(`✅ Associating ${tasks.size} task(s) with PR #${pr}`);
             } else {
               console.log(`🚫 No task links found in comments for PR #${pr}`);
             }
           }
 
-          // 5) Insert sub-bullets into the release notes
+          // 5) Insert sub-bullets under each PR's line in the release notes. The match takes
+          //    the whole line, since release-please puts the commit link after the PR link.
           console.log(`\n🛠 Updating release notes...`);
           const updatedBody = body.replace(
-            /^(\s*[*-] .+?https:\/\/github\.com\/[^/]+\/[^/]+\/pull\/(\d+))/gm,
-            (match, fullLine, prStr) => {
+            /^(\s*[*-] .*?https:\/\/github\.com\/([^/]+)\/([^/]+)\/(?:pull|issues)\/(\d+).*)$/gm,
+            (match, fullLine, owner, repo, prStr) => {
               const pr = parseInt(prStr);
-              const subBullets = prToTasksMap[pr];
+              const subBullets = isThisRepo(owner, repo) ? prToTasksMap[pr] : undefined;
               if (subBullets) {
                 console.log(`📌 Inserting sub-bullets for PR #${pr}`);
                 return `${fullLine}\n${subBullets}`;

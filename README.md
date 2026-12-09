@@ -27,4 +27,6 @@ To use this action, add a GitHub Action to your repository that is similar to th
     clickup_api_token: ${{ secrets.CLICKUP_API_TOKEN }}
 ```
 
-This will trigger addition of release notes based on `Task Linked:` comments.
+This will trigger addition of release notes based on `Task Linked:` comments, or the ticket
+cards that `enrich-pr-clickup-action` v2 posts (`- **Ticket**: [SMART-1234](…)`). It reads PR
+links in GitHub's generated notes (`/pull/123`) and in release-please notes (`/issues/123`).
