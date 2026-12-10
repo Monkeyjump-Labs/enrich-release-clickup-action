@@ -111,8 +111,9 @@ runs:
             console.log(`💬 Found ${comments.length} comment(s) on PR #${pr}`);
 
             const tasks = new Map();
+            // A task already linked in the notes is skipped, so a re-run adds nothing twice
             const addTask = (label, url) => {
-              if (tasks.has(url)) return;
+              if (tasks.has(url) || body.includes(`](${url})`)) return;
               tasks.set(url, `  - [${label}](${url})`);
               console.log(`🔗 Found ClickUp task: ${label} (${url})`);
             };
